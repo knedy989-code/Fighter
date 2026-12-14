@@ -1,0 +1,1279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>StickPunch AR - Multiplayer Hand Fighter</title>
+  
+  <!-- PWA / iPad Fullscreen Standalone Meta Tags -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="StickPunch AR">
+  <meta name="theme-color" content="#0a0a0f">
+
+  <!-- MediaPipe Hands & Camera Utils -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  
+  <!-- PeerJS for Serverless P2P Multiplayer & Voice Chat -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: #050508;
+      color: #fff;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+
+    #output_canvas {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      object-fit: cover;
+      z-index: 1;
+    }
+
+    /* Top Bar (Voice + Leave + Room Code) */
+    #top_hud {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: rgba(15, 18, 28, 0.82);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+    }
+
+    .hud-btn {
+      border: none;
+      border-radius: 999px;
+      padding: 8px 14px;
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+      transition: transform 0.1s, opacity 0.2s;
+    }
+    .hud-btn:active { transform: scale(0.95); }
+
+    #mute_btn {
+      background: #00e676;
+      color: #000;
+    }
+    #mute_btn.muted {
+      background: #ff3d57;
+      color: #fff;
+    }
+
+    #leave_btn {
+      background: rgba(255, 255, 255, 0.15);
+      color: #ff6b81;
+      display: none;
+    }
+
+    #room_badge {
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 1px;
+      color: #ffd54f;
+      display: none;
+    }
+
+    /* Health Bars (Left = Team Blue / Team 1, Right = Team Red / Team 2) */
+    #health_hud {
+      position: fixed;
+      top: max(62px, calc(env(safe-area-inset-top) + 50px));
+      left: 16px;
+      right: 16px;
+      z-index: 15;
+      display: none;
+      justify-content: space-between;
+      gap: 20px;
+      pointer-events: none;
+    }
+
+    .team-hp-box {
+      flex: 1;
+      max-width: 340px;
+      background: rgba(10, 12, 18, 0.78);
+      padding: 8px 12px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+    }
+
+    .team-hp-header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 800;
+      margin-bottom: 5px;
+      text-transform: uppercase;
+    }
+
+    .hp-track {
+      width: 100%;
+      height: 16px;
+      background: rgba(255, 255, 255, 0.12);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .hp-fill {
+      height: 100%;
+      width: 100%;
+      transition: width 0.2s ease-out;
+    }
+
+    #left_hp_fill { background: linear-gradient(90deg, #00b0ff, #00e5ff); }
+    #right_hp_fill { background: linear-gradient(90deg, #ff1744, #ff9100); float: right; }
+
+    /* Center Menu / Lobby Overlay */
+    #menu_overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 18;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      background: rgba(5, 7, 14, 0.72);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      padding: 20px;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: rgba(20, 24, 36, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 20px;
+      padding: 22px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+      text-align: center;
+    }
+
+    h1 {
+      margin: 0 0 6px 0;
+      font-size: 26px;
+      letter-spacing: 0.5px;
+      background: linear-gradient(90deg, #00e676, #00b0ff);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    p.sub {
+      margin: 0 0 18px 0;
+      font-size: 13px;
+      color: #a0aec0;
+    }
+
+    .primary-btn {
+      width: 100%;
+      padding: 14px;
+      border-radius: 12px;
+      border: none;
+      font-size: 16px;
+      font-weight: 800;
+      cursor: pointer;
+      background: linear-gradient(135deg, #00e676, #00b0ff);
+      color: #050811;
+      margin-bottom: 12px;
+    }
+
+    .divider {
+      height: 1px;
+      background: rgba(255, 255, 255, 0.12);
+      margin: 14px 0;
+    }
+
+    .join-row {
+      display: flex;
+      gap: 10px;
+    }
+
+    #code_input {
+      flex: 1;
+      background: rgba(0, 0, 0, 0.45);
+      border: 2px solid rgba(255, 255, 255, 0.2);
+      border-radius: 12px;
+      color: #fff;
+      font-size: 22px;
+      font-weight: 800;
+      text-align: center;
+      letter-spacing: 6px;
+      padding: 10px;
+      outline: none;
+    }
+    #code_input:focus { border-color: #00e676; }
+
+    #join_btn {
+      padding: 0 22px;
+      border-radius: 12px;
+      border: none;
+      background: #ffd54f;
+      color: #000;
+      font-size: 16px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    /* Mode Selector & Lobby */
+    .mode-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin: 14px 0;
+    }
+
+    .mode-btn {
+      padding: 12px;
+      border-radius: 12px;
+      border: 2px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.06);
+      color: #fff;
+      font-size: 16px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .mode-btn.active {
+      border-color: #00e676;
+      background: rgba(0, 230, 118, 0.18);
+      color: #00e676;
+    }
+
+    .player-list {
+      text-align: left;
+      background: rgba(0, 0, 0, 0.35);
+      border-radius: 12px;
+      padding: 10px;
+      margin: 12px 0;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+
+    .player-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .player-item:last-child { border-bottom: none; }
+
+    .tag-blue { color: #00e5ff; }
+    .tag-red { color: #ff5252; }
+    .tag-ready { color: #00e676; font-weight: 800; }
+    .tag-wait { color: #ffd54f; }
+
+    .lobby-actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    #switch_team_btn {
+      flex: 1;
+      padding: 13px;
+      border-radius: 12px;
+      border: 1px solid rgba(255,255,255,0.25);
+      background: rgba(255,255,255,0.1);
+      color: #fff;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    #ready_btn {
+      flex: 2;
+      padding: 13px;
+      border-radius: 12px;
+      border: none;
+      background: #00e676;
+      color: #000;
+      font-size: 16px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    #ready_btn.is-ready {
+      background: #ffd54f;
+    }
+
+    #status_msg {
+      margin-top: 10px;
+      font-size: 13px;
+      color: #ff8a80;
+      min-height: 18px;
+    }
+
+    /* Floating Combat Feedback */
+    #combat_banner {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 25;
+      font-size: 42px;
+      font-weight: 900;
+      text-shadow: 0 4px 20px rgba(0,0,0,0.9);
+      pointer-events: none;
+      display: none;
+      text-align: center;
+    }
+  </style>
+</head>
+
+<body>
+  <video id="input_video" playsinline style="display:none"></video>
+  <canvas id="output_canvas" width="640" height="480"></canvas>
+
+  <!-- Top Controls: Voice Chat & Leave -->
+  <div id="top_hud">
+    <button id="mute_btn" class="hud-btn">🎤 Mic On</button>
+    <span id="room_badge">CODE: ----</span>
+    <button id="leave_btn" class="hud-btn">Leave</button>
+  </div>
+
+  <!-- Left & Right Health Bars -->
+  <div id="health_hud">
+    <div class="team-hp-box">
+      <div class="team-hp-header">
+        <span class="tag-blue" id="left_label">LEFT TEAM (BLUE)</span>
+        <span id="left_hp_text">100 / 100</span>
+      </div>
+      <div class="hp-track"><div id="left_hp_fill" class="hp-fill"></div></div>
+    </div>
+
+    <div class="team-hp-box">
+      <div class="team-hp-header">
+        <span id="right_hp_text">100 / 100</span>
+        <span class="tag-red" id="right_label">RIGHT TEAM (RED)</span>
+      </div>
+      <div class="hp-track"><div id="right_hp_fill" class="hp-fill"></div></div>
+    </div>
+  </div>
+
+  <!-- Menu & Lobby GUI -->
+  <div id="menu_overlay">
+    <!-- Step 1: Create or Join -->
+    <div id="home_card" class="card">
+      <h1>STICKPUNCH AR</h1>
+      <p class="sub">Punch to attack (4 DMG) • Headshots (7 DMG) • Duck down to dodge!</p>
+      
+      <button id="create_game_btn" class="primary-btn">CREATE GAME</button>
+      
+      <div class="divider"></div>
+      
+      <div class="join-row">
+        <input id="code_input" type="tel" maxlength="4" placeholder="0000" inputmode="numeric">
+        <button id="join_btn">JOIN</button>
+      </div>
+      <div id="status_msg"></div>
+    </div>
+
+    <!-- Step 2: Game Options (1v1, 2v2, 3v3) & Ready Lobby -->
+    <div id="lobby_card" class="card" style="display:none;">
+      <h1 id="lobby_code_title">ROOM: 0000</h1>
+      <p class="sub" id="lobby_subtitle">Select match size & press Ready</p>
+
+      <div id="mode_selector" class="mode-grid">
+        <button class="mode-btn active" data-mode="1v1">1v1</button>
+        <button class="mode-btn" data-mode="2v2">2v2</button>
+        <button class="mode-btn" data-mode="3v3">3v3</button>
+      </div>
+
+      <div class="player-list" id="player_list"></div>
+
+      <div class="lobby-actions">
+        <button id="switch_team_btn">Switch Team</button>
+        <button id="ready_btn">READY</button>
+      </div>
+      <div id="lobby_status" style="margin-top:10px; font-size:12px; color:#a0aec0;"></div>
+    </div>
+  </div>
+
+  <div id="combat_banner"></div>
+
+  <!-- Container for Remote Voice Audio Elements -->
+  <div id="audio_container" style="display:none;"></div>
+
+  <script type="module">
+    // ==========================================
+    // 1. PWA MANIFEST INJECTION (NO TOOLBAR)
+    // ==========================================
+    const manifest = {
+      name: "StickPunch AR",
+      short_name: "StickPunch",
+      start_url: ".",
+      display: "standalone",
+      background_color: "#050508",
+      theme_color: "#050508",
+      icons: [{
+        src: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='20' fill='%2300e676'/><text x='50' y='68' font-size='55' text-anchor='middle'>🥊</text></svg>",
+        sizes: "192x192",
+        type: "image/svg+xml"
+      }]
+    };
+    const manifestBlob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
+    const manifestLink = document.createElement('link');
+    manifestLink.rel = 'manifest';
+    manifestLink.href = URL.createObjectURL(manifestBlob);
+    document.head.appendChild(manifestLink);
+
+    // ==========================================
+    // 2. GAME & NETWORKING STATE
+    // ==========================================
+    const APP_PREFIX = "stickpunch-ar-room-";
+    let peer = null;
+    let isHost = false;
+    let roomCode = "";
+    let myId = "";
+    let gameMode = "1v1"; // '1v1', '2v2', '3v3'
+    let gameState = "MENU"; // 'MENU', 'LOBBY', 'FIGHTING', 'GAMEOVER'
+    
+    // Connected peers: { peerId: { conn, call } }
+    const connections = {};
+    let localAudioStream = null;
+    let isMuted = false;
+
+    // Players dictionary:
+    // { id: { id, name, team: 'left'|'right', ready: false, hp: 100, maxHp: 100, pose: {...} } }
+    let players = {};
+
+    // Local tracking & punch detection state
+    let myPose = {
+      x: 0.5,          // 0..1 horizontal center
+      crouch: 0,       // 0 (standing) to 1 (ducking down)
+      leftHand: { x: 0.35, y: 0.6, punching: false },
+      rightHand: { x: 0.65, y: 0.6, punching: false }
+    };
+
+    const prevHandSizes = [0, 0];
+    const punchCooldowns = [0, 0];
+    let floatingTexts = []; // { text, x, y, color, life }
+
+    // ==========================================
+    // 3. DOM ELEMENTS
+    // ==========================================
+    const videoElement = document.getElementById('input_video');
+    const canvasElement = document.getElementById('output_canvas');
+    const canvasCtx = canvasElement.getContext('2d');
+
+    const muteBtn = document.getElementById('mute_btn');
+    const leaveBtn = document.getElementById('leave_btn');
+    const roomBadge = document.getElementById('room_badge');
+    const healthHud = document.getElementById('health_hud');
+    const menuOverlay = document.getElementById('menu_overlay');
+    const homeCard = document.getElementById('home_card');
+    const lobbyCard = document.getElementById('lobby_card');
+    const statusMsg = document.getElementById('status_msg');
+    const lobbyStatus = document.getElementById('lobby_status');
+    const combatBanner = document.getElementById('combat_banner');
+
+    // ==========================================
+    // 4. VOICE CHAT (MICROPHONE & MUTE)
+    // ==========================================
+    async function initAudio() {
+      if (localAudioStream) return localAudioStream;
+      try {
+        localAudioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        localAudioStream.getAudioTracks().forEach(t => t.enabled = !isMuted);
+      } catch (err) {
+        console.warn("Microphone permission denied or unavailable:", err);
+      }
+      return localAudioStream;
+    }
+
+    muteBtn.addEventListener('click', async () => {
+      await initAudio();
+      isMuted = !isMuted;
+      if (localAudioStream) {
+        localAudioStream.getAudioTracks().forEach(track => {
+          track.enabled = !isMuted;
+        });
+      }
+      muteBtn.textContent = isMuted ? "🔇 Muted" : "🎤 Mic On";
+      muteBtn.classList.toggle('muted', isMuted);
+    });
+
+    function attachRemoteAudio(peerId, remoteStream) {
+      let audioEl = document.getElementById(`audio-${peerId}`);
+      if (!audioEl) {
+        audioEl = document.createElement('audio');
+        audioEl.id = `audio-${peerId}`;
+        audioEl.autoplay = true;
+        audioEl.playsInline = true;
+        document.getElementById('audio_container').appendChild(audioEl);
+      }
+      audioEl.srcObject = remoteStream;
+    }
+
+    function removeRemoteAudio(peerId) {
+      const el = document.getElementById(`audio-${peerId}`);
+      if (el) el.remove();
+    }
+
+    // ==========================================
+    // 5. LOBBY & P2P MULTIPLAYER LOGIC
+    // ==========================================
+    function generate4DigitCode() {
+      return Math.floor(1000 + Math.random() * 9000).toString();
+    }
+
+    function getMaxPerTeam() {
+      return parseInt(gameMode[0], 10); // 1, 2, or 3
+    }
+
+    // CREATE GAME
+    document.getElementById('create_game_btn').addEventListener('click', async () => {
+      statusMsg.textContent = "Creating room...";
+      await initAudio();
+      isHost = true;
+      roomCode = generate4DigitCode();
+
+      peer = new Peer(APP_PREFIX + roomCode);
+
+      peer.on('open', (id) => {
+        myId = id;
+        players = {};
+        players[myId] = {
+          id: myId,
+          name: "Player 1 (Host)",
+          team: "left",
+          ready: false,
+          hp: 100,
+          maxHp: 100,
+          pose: { ...myPose }
+        };
+        enterLobbyUI();
+      });
+
+      peer.on('error', (err) => {
+        statusMsg.textContent = "Room error: " + err.type + ". Try again.";
+      });
+
+      // Incoming data connection from joining players
+      peer.on('connection', (conn) => {
+        const maxPlayers = getMaxPerTeam() * 2;
+        if (Object.keys(players).length >= maxPlayers || gameState !== "LOBBY") {
+          conn.on('open', () => {
+            conn.send({ type: 'ERROR', message: 'Room is full or already started!' });
+            setTimeout(() => conn.close(), 300);
+          });
+          return;
+        }
+
+        setupHostConnection(conn);
+      });
+
+      // Incoming voice call
+      peer.on('call', (call) => {
+        call.answer(localAudioStream || undefined);
+        call.on('stream', (remoteStream) => attachRemoteAudio(call.peer, remoteStream));
+      });
+    });
+
+    // JOIN GAME
+    document.getElementById('join_btn').addEventListener('click', async () => {
+      const code = document.getElementById('code_input').value.trim();
+      if (!/^\d{4}$/.test(code)) {
+        statusMsg.textContent = "Enter a valid 4-digit code.";
+        return;
+      }
+
+      statusMsg.textContent = "Joining room " + code + "...";
+      await initAudio();
+      isHost = false;
+      roomCode = code;
+
+      peer = new Peer();
+
+      peer.on('open', (id) => {
+        myId = id;
+        const hostPeerId = APP_PREFIX + roomCode;
+        const conn = peer.connect(hostPeerId, { reliable: true });
+
+        conn.on('open', () => {
+          connections[hostPeerId] = { conn };
+          conn.send({ type: 'JOIN_REQUEST', id: myId });
+
+          // Start voice call to host
+          if (localAudioStream) {
+            const call = peer.call(hostPeerId, localAudioStream);
+            call.on('stream', (remoteStream) => attachRemoteAudio(hostPeerId, remoteStream));
+          }
+        });
+
+        conn.on('data', (data) => handleClientMessage(data));
+        conn.on('close', () => leaveGame("Host disconnected."));
+        conn.on('error', () => statusMsg.textContent = "Could not connect to room.");
+      });
+
+      peer.on('call', (call) => {
+        call.answer(localAudioStream || undefined);
+        call.on('stream', (remoteStream) => attachRemoteAudio(call.peer, remoteStream));
+      });
+
+      peer.on('error', (err) => {
+        statusMsg.textContent = "Room not found or network error.";
+      });
+    });
+
+    function setupHostConnection(conn) {
+      const pId = conn.peer;
+      connections[pId] = { conn };
+
+      conn.on('data', (data) => {
+        if (data.type === 'JOIN_REQUEST') {
+          // Assign to team with fewer players
+          const leftCount = Object.values(players).filter(p => p.team === 'left').length;
+          const rightCount = Object.values(players).filter(p => p.team === 'right').length;
+          const assignedTeam = leftCount <= rightCount ? 'left' : 'right';
+          const pNum = Object.keys(players).length + 1;
+
+          players[pId] = {
+            id: pId,
+            name: `Player ${pNum}`,
+            team: assignedTeam,
+            ready: false,
+            hp: 100,
+            maxHp: 100,
+            pose: { ...myPose }
+          };
+
+          // Tell existing peers to call the new peer for mesh voice chat
+          broadcast({ type: 'CALL_PEER', targetPeerId: pId }, pId);
+          syncLobbyState();
+        } else if (data.type === 'TOGGLE_READY') {
+          if (players[pId]) {
+            players[pId].ready = !players[pId].ready;
+            syncLobbyState();
+            checkAllReady();
+          }
+        } else if (data.type === 'SWITCH_TEAM') {
+          if (players[pId]) {
+            const targetTeam = players[pId].team === 'left' ? 'right' : 'left';
+            const targetCount = Object.values(players).filter(p => p.team === targetTeam).length;
+            if (targetCount < getMaxPerTeam()) {
+              players[pId].team = targetTeam;
+              players[pId].ready = false;
+              syncLobbyState();
+            }
+          }
+        } else if (data.type === 'POSE_UPDATE') {
+          if (players[pId]) {
+            players[pId].pose = data.pose;
+          }
+        } else if (data.type === 'PUNCH_HIT') {
+          applyDamageHost(data.attackerId, data.targetId, data.damage, data.isHeadshot);
+        }
+      });
+
+      conn.on('close', () => {
+        delete players[pId];
+        delete connections[pId];
+        removeRemoteAudio(pId);
+        if (gameState === "LOBBY") {
+          syncLobbyState();
+          checkAllReady();
+        } else if (gameState === "FIGHTING") {
+          checkWinCondition();
+        }
+      });
+    }
+
+    function handleClientMessage(data) {
+      if (data.type === 'ERROR') {
+        alert(data.message);
+        leaveGame();
+      } else if (data.type === 'LOBBY_SYNC') {
+        gameMode = data.gameMode;
+        players = data.players;
+        if (gameState !== "LOBBY") enterLobbyUI();
+        renderLobbyUI();
+      } else if (data.type === 'CALL_PEER') {
+        if (localAudioStream && data.targetPeerId !== myId) {
+          const call = peer.call(data.targetPeerId, localAudioStream);
+          call.on('stream', (remoteStream) => attachRemoteAudio(data.targetPeerId, remoteStream));
+        }
+      } else if (data.type === 'START_MATCH') {
+        players = data.players;
+        startMatchUI();
+      } else if (data.type === 'STATE_SYNC') {
+        // Update remote players' poses & HP
+        for (const id in data.players) {
+          if (id === myId) {
+            if (players[myId]) players[myId].hp = data.players[id].hp;
+          } else {
+            players[id] = data.players[id];
+          }
+        }
+        updateHealthBars();
+      } else if (data.type === 'HIT_EFFECT') {
+        spawnFloatingText(data.text, data.x, data.y, data.color);
+      } else if (data.type === 'MATCH_OVER') {
+        showMatchOver(data.winnerText);
+      }
+    }
+
+    function broadcast(payload, excludeId = null) {
+      for (const peerId in connections) {
+        if (peerId !== excludeId && connections[peerId].conn.open) {
+          connections[peerId].conn.send(payload);
+        }
+      }
+    }
+
+    function syncLobbyState() {
+      renderLobbyUI();
+      broadcast({ type: 'LOBBY_SYNC', gameMode, players });
+    }
+
+    // Mode buttons (Host only)
+    document.querySelectorAll('.mode-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!isHost) return;
+        gameMode = btn.dataset.mode;
+        // Reset ready states when mode changes
+        Object.values(players).forEach(p => p.ready = false);
+        syncLobbyState();
+      });
+    });
+
+    // Switch Team Button
+    document.getElementById('switch_team_btn').addEventListener('click', () => {
+      if (isHost) {
+        const targetTeam = players[myId].team === 'left' ? 'right' : 'left';
+        const targetCount = Object.values(players).filter(p => p.team === targetTeam).length;
+        if (targetCount < getMaxPerTeam()) {
+          players[myId].team = targetTeam;
+          players[myId].ready = false;
+          syncLobbyState();
+        }
+      } else {
+        const hostConn = connections[APP_PREFIX + roomCode]?.conn;
+        if (hostConn) hostConn.send({ type: 'SWITCH_TEAM' });
+      }
+    });
+
+    // Ready Button
+    document.getElementById('ready_btn').addEventListener('click', () => {
+      if (isHost) {
+        players[myId].ready = !players[myId].ready;
+        syncLobbyState();
+        checkAllReady();
+      } else {
+        const hostConn = connections[APP_PREFIX + roomCode]?.conn;
+        if (hostConn) hostConn.send({ type: 'TOGGLE_READY' });
+      }
+    });
+
+    // Leave Button
+    leaveBtn.addEventListener('click', () => leaveGame());
+
+    function leaveGame(msg = "") {
+      if (peer) {
+        peer.destroy();
+        peer = null;
+      }
+      for (const id in connections) delete connections[id];
+      document.getElementById('audio_container').innerHTML = "";
+      players = {};
+      isHost = false;
+      roomCode = "";
+      gameState = "MENU";
+
+      menuOverlay.style.display = "flex";
+      homeCard.style.display = "block";
+      lobbyCard.style.display = "none";
+      healthHud.style.display = "none";
+      leaveBtn.style.display = "none";
+      roomBadge.style.display = "none";
+      combatBanner.style.display = "none";
+      statusMsg.textContent = msg;
+    }
+
+    function enterLobbyUI() {
+      gameState = "LOBBY";
+      homeCard.style.display = "none";
+      lobbyCard.style.display = "block";
+      leaveBtn.style.display = "inline-block";
+      roomBadge.style.display = "inline-block";
+      roomBadge.textContent = `CODE: ${roomCode}`;
+      document.getElementById('lobby_code_title').textContent = `ROOM: ${roomCode}`;
+      renderLobbyUI();
+    }
+
+    function renderLobbyUI() {
+      // Highlight active mode
+      document.querySelectorAll('.mode-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.mode === gameMode);
+        b.disabled = !isHost;
+        b.style.opacity = isHost ? "1" : "0.6";
+      });
+
+      const listEl = document.getElementById('player_list');
+      listEl.innerHTML = "";
+      const pArr = Object.values(players);
+
+      pArr.forEach(p => {
+        const div = document.createElement('div');
+        div.className = 'player-item';
+        const teamClass = p.team === 'left' ? 'tag-blue' : 'tag-red';
+        const teamName = p.team === 'left' ? 'LEFT (BLUE)' : 'RIGHT (RED)';
+        const readyHtml = p.ready
+          ? `<span class="tag-ready">✓ READY</span>`
+          : `<span class="tag-wait">Waiting...</span>`;
+        div.innerHTML = `
+          <span>${p.name} <small class="${teamClass}">[${teamName}]</small></span>
+          ${readyHtml}
+        `;
+        listEl.appendChild(div);
+      });
+
+      const me = players[myId];
+      const readyBtn = document.getElementById('ready_btn');
+      if (me) {
+        readyBtn.textContent = me.ready ? "UNREADY" : "READY";
+        readyBtn.classList.toggle('is-ready', me.ready);
+      }
+
+      const readyCount = pArr.filter(p => p.ready).length;
+      lobbyStatus.textContent = `${readyCount} / ${pArr.length} players ready (Mode: ${gameMode})`;
+    }
+
+    function checkAllReady() {
+      if (!isHost) return;
+      const pArr = Object.values(players);
+      if (pArr.length < 2) {
+        lobbyStatus.textContent = "Waiting for at least 1 other player to join...";
+        return;
+      }
+      // Starts as soon as EVERY player in the room presses Ready (even if teams are uneven!)
+      const everyoneReady = pArr.every(p => p.ready);
+      if (everyoneReady) {
+        pArr.forEach(p => {
+          p.hp = 100;
+          p.maxHp = 100;
+        });
+        broadcast({ type: 'START_MATCH', players });
+        startMatchUI();
+      }
+    }
+
+    function startMatchUI() {
+      gameState = "FIGHTING";
+      menuOverlay.style.display = "none";
+      healthHud.style.display = "flex";
+      combatBanner.style.display = "none";
+      updateHealthBars();
+      spawnFloatingText("FIGHT!", canvasElement.width / 2, canvasElement.height / 2, "#00e676");
+    }
+
+    // ==========================================
+    // 6. COMBAT, DAMAGE & HEALTH BARS
+    // ==========================================
+    function updateHealthBars() {
+      const leftPlayers = Object.values(players).filter(p => p.team === 'left');
+      const rightPlayers = Object.values(players).filter(p => p.team === 'right');
+
+      const leftHp = leftPlayers.reduce((sum, p) => sum + Math.max(0, p.hp), 0);
+      const leftMax = Math.max(100, leftPlayers.reduce((sum, p) => sum + p.maxHp, 0));
+
+      const rightHp = rightPlayers.reduce((sum, p) => sum + Math.max(0, p.hp), 0);
+      const rightMax = Math.max(100, rightPlayers.reduce((sum, p) => sum + p.maxHp, 0));
+
+      document.getElementById('left_hp_text').textContent = `${leftHp} / ${leftMax}`;
+      document.getElementById('left_hp_fill').style.width = `${(leftHp / leftMax) * 100}%`;
+
+      document.getElementById('right_hp_text').textContent = `${rightHp} / ${rightMax}`;
+      document.getElementById('right_hp_fill').style.width = `${(rightHp / rightMax) * 100}%`;
+    }
+
+    function evaluateLocalPunchHit(handScreenX, handScreenY) {
+      if (gameState !== "FIGHTING") return;
+      const me = players[myId];
+      if (!me || me.hp <= 0) return;
+
+      const enemies = Object.values(players).filter(p => p.team !== me.team && p.hp > 0);
+      if (enemies.length === 0) return;
+
+      // Spread enemies horizontally across screen
+      enemies.forEach((enemy, idx) => {
+        const slotX = ((idx + 1) / (enemies.length + 1)) * canvasElement.width;
+        const stickX = slotX + ((enemy.pose.x - 0.5) * 180);
+        const crouchOffset = (enemy.pose.crouch || 0) * 115; // Ducking lowers head & torso!
+
+        const headY = 175 + crouchOffset;
+        const torsoTopY = 205 + crouchOffset;
+        const torsoBottomY = 330 + (crouchOffset * 0.5);
+
+        // 1. Check Headshot (7 DMG) - Works even when opponent ducks down if you punch low!
+        const distToHead = Math.hypot(handScreenX - stickX, handScreenY - headY);
+        if (distToHead <= 48) {
+          sendPunchHit(enemy.id, 7, true, stickX, headY - 25);
+          return;
+        }
+
+        // 2. Check Body Shot (4 DMG)
+        if (Math.abs(handScreenX - stickX) <= 52 && handScreenY >= torsoTopY && handScreenY <= torsoBottomY) {
+          sendPunchHit(enemy.id, 4, false, stickX, torsoTopY);
+        }
+      });
+    }
+
+    function sendPunchHit(targetId, damage, isHeadshot, fxX, fxY) {
+      const label = isHeadshot ? `HEADSHOT -${damage}!` : `-${damage}`;
+      const color = isHeadshot ? "#ff1744" : "#ffd54f";
+      spawnFloatingText(label, fxX, fxY, color);
+
+      if (isHost) {
+        applyDamageHost(myId, targetId, damage, isHeadshot);
+      } else {
+        const hostConn = connections[APP_PREFIX + roomCode]?.conn;
+        if (hostConn) {
+          hostConn.send({
+            type: 'PUNCH_HIT',
+            attackerId: myId,
+            targetId,
+            damage,
+            isHeadshot
+          });
+        }
+      }
+    }
+
+    function applyDamageHost(attackerId, targetId, damage, isHeadshot) {
+      if (gameState !== "FIGHTING") return;
+      const target = players[targetId];
+      if (!target || target.hp <= 0) return;
+
+      target.hp = Math.max(0, target.hp - damage);
+      updateHealthBars();
+
+      broadcast({
+        type: 'HIT_EFFECT',
+        text: isHeadshot ? `HEADSHOT -${damage}!` : `-${damage}`,
+        x: canvasElement.width / 2,
+        y: 160,
+        color: isHeadshot ? "#ff1744" : "#ffd54f"
+      });
+
+      checkWinCondition();
+    }
+
+    function checkWinCondition() {
+      if (!isHost || gameState !== "FIGHTING") return;
+      const leftAlive = Object.values(players).some(p => p.team === 'left' && p.hp > 0);
+      const rightAlive = Object.values(players).some(p => p.team === 'right' && p.hp > 0);
+
+      if (!leftAlive || !rightAlive) {
+        const winnerText = leftAlive ? "BLUE TEAM WINS!" : "RED TEAM WINS!";
+        broadcast({ type: 'MATCH_OVER', winnerText });
+        showMatchOver(winnerText);
+      }
+    }
+
+    function showMatchOver(winnerText) {
+      gameState = "GAMEOVER";
+      combatBanner.style.display = "block";
+      combatBanner.style.color = winnerText.includes("BLUE") ? "#00e5ff" : "#ff5252";
+      combatBanner.innerHTML = `${winnerText}<br><span style="font-size:18px; color:#fff;">Returning to lobby...</span>`;
+
+      setTimeout(() => {
+        combatBanner.style.display = "none";
+        if (isHost) {
+          Object.values(players).forEach(p => {
+            p.ready = false;
+            p.hp = 100;
+          });
+          enterLobbyUI();
+          syncLobbyState();
+        } else {
+          enterLobbyUI();
+        }
+      }, 3500);
+    }
+
+    function spawnFloatingText(text, x, y, color) {
+      floatingTexts.push({ text, x, y, color, life: 35 });
+    }
+
+    // ==========================================
+    // 7. STICKMAN RENDERER (OPPONENTS & ALLIES)
+    // ==========================================
+    function drawStickmanFighter(ctx, player, centerX, isEnemy) {
+      const pose = player.pose || { x: 0.5, crouch: 0, leftHand: {x:0.4,y:0.6}, rightHand: {x:0.6,y:0.6} };
+      const x = centerX + ((pose.x - 0.5) * 180);
+      const crouch = pose.crouch || 0; // 0 = standing, 1 = full duck/dodge
+      const crouchOffset = crouch * 115;
+
+      const color = player.team === 'left' ? '#00e5ff' : '#ff3d57';
+      const isKO = player.hp <= 0;
+
+      ctx.save();
+      ctx.strokeStyle = isKO ? '#666' : color;
+      ctx.fillStyle = isKO ? '#666' : color;
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Body keypoints
+      const headY = 175 + crouchOffset;
+      const shoulderY = 212 + crouchOffset;
+      const hipY = 325 + (crouchOffset * 0.55);
+      const kneeSpread = 28 + (crouch * 26); // Knees bend outward when ducking!
+      const kneeY = (hipY + 420) / 2 + (crouch * 18);
+      const footY = 425;
+
+      // Head
+      ctx.beginPath();
+      ctx.arc(x, headY, 26, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Dodge indicator tag
+      if (crouch > 0.45 && !isKO) {
+        ctx.font = "bold 13px sans-serif";
+        ctx.fillStyle = "#ffd54f";
+        ctx.textAlign = "center";
+        ctx.fillText("DUCKING", x, headY - 35);
+        ctx.fillStyle = color;
+      }
+
+      // Spine / Torso
+      ctx.beginPath();
+      ctx.moveTo(x, shoulderY - 8);
+      ctx.lineTo(x, hipY);
+      ctx.stroke();
+
+      // Legs (bend when dodging down)
+      ctx.beginPath();
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x - kneeSpread, kneeY);
+      ctx.lineTo(x - 32, footY);
+      ctx.moveTo(x, hipY);
+      ctx.lineTo(x + kneeSpread, kneeY);
+      ctx.lineTo(x + 32, footY);
+      ctx.stroke();
+
+      // Arms & Boxing Gloves mapped from opponent's tracked hands
+      const lHandX = x - 85 + (pose.leftHand.x - 0.5) * 140;
+      const lHandY = shoulderY - 30 + (pose.leftHand.y - 0.5) * 160;
+      const rHandX = x + 85 + (pose.rightHand.x - 0.5) * 140;
+      const rHandY = shoulderY - 30 + (pose.rightHand.y - 0.5) * 160;
+
+      ctx.beginPath();
+      ctx.moveTo(x, shoulderY);
+      ctx.lineTo((x + lHandX) / 2, (shoulderY + lHandY) / 2 + 15);
+      ctx.lineTo(lHandX, lHandY);
+
+      ctx.moveTo(x, shoulderY);
+      ctx.lineTo((x + rHandX) / 2, (shoulderY + rHandY) / 2 + 15);
+      ctx.lineTo(rHandX, rHandY);
+      ctx.stroke();
+
+      // Boxing gloves (grow larger & glow yellow when opponent punches!)
+      const lRadius = pose.leftHand.punching ? 22 : 13;
+      const rRadius = pose.rightHand.punching ? 22 : 13;
+
+      ctx.beginPath();
+      ctx.fillStyle = pose.leftHand.punching ? "#ffd54f" : color;
+      ctx.arc(lHandX, lHandY, lRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.fillStyle = pose.rightHand.punching ? "#ffd54f" : color;
+      ctx.arc(rHandX, rHandY, rRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Player Name & HP above head
+      ctx.font = "bold 14px sans-serif";
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.fillText(`${player.name} (${player.hp} HP)`, x, headY - 50);
+
+      ctx.restore();
+    }
+
+    // ==========================================
+    // 8. MEDIAPIPE HANDS & CAMERA LOOP
+    // ==========================================
+    function onResults(results) {
+      const W = canvasElement.width;
+      const H = canvasElement.height;
+
+      canvasCtx.save();
+      canvasCtx.clearRect(0, 0, W, H);
+
+      // 1. Draw Mirrored Camera Background
+      canvasCtx.save();
+      canvasCtx.translate(W, 0);
+      canvasCtx.scale(-1, 1);
+      canvasCtx.drawImage(results.image, 0, 0, W, H);
+
+      // Draw your own hand skeleton (Green lines + Red dots from your original code)
+      let avgHandY = 0.55;
+      let avgHandX = 0.5;
+      let detectedHands = [];
+
+      if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        let sumY = 0;
+        let sumX = 0;
+
+        results.multiHandLandmarks.forEach((landmarks, idx) => {
+          drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, { color: '#00FF00', lineWidth: 4 });
+          drawLandmarks(canvasCtx, landmarks, { color: '#FF0000', lineWidth: 1 });
+
+          // Wrist (0) & Middle Finger MCP (9) give hand size (depth/punch thrust) & position
+          const wrist = landmarks[0];
+          const middleKnuckle = landmarks[9];
+          const handSize = Math.hypot(middleKnuckle.x - wrist.x, middleKnuckle.y - wrist.y);
+
+          // Mirrored screen coordinates for hit detection
+          const screenX = (1 - middleKnuckle.x) * W;
+          const screenY = middleKnuckle.y * H;
+
+          sumX += (1 - wrist.x);
+          sumY += wrist.y;
+
+          // Punch detection: rapid forward thrust (hand appears larger)
+          if (punchCooldowns[idx] > 0) punchCooldowns[idx]--;
+          const sizeDelta = handSize - (prevHandSizes[idx] || handSize);
+          let isPunching = false;
+
+          if (sizeDelta > 0.024 && handSize > 0.13 && punchCooldowns[idx] === 0) {
+            isPunching = true;
+            punchCooldowns[idx] = 14; // ~0.45s cooldown per hand
+            evaluateLocalPunchHit(screenX, screenY);
+          }
+          prevHandSizes[idx] = handSize;
+
+          detectedHands.push({
+            x: 1 - middleKnuckle.x,
+            y: middleKnuckle.y,
+            punching: isPunching || punchCooldowns[idx] > 8
+          });
+        });
+
+        avgHandX = sumX / results.multiHandLandmarks.length;
+        avgHandY = sumY / results.multiHandLandmarks.length;
+      }
+      canvasCtx.restore(); // End mirrored camera transform
+
+      // Update local pose (Lowering hands/guard below y=0.68 triggers Duck/Dodge!)
+      const crouchAmount = Math.max(0, Math.min(1, (avgHandY - 0.62) / 0.25));
+      myPose = {
+        x: avgHandX,
+        crouch: crouchAmount,
+        leftHand: detectedHands[0] || { x: avgHandX - 0.15, y: avgHandY, punching: false },
+        rightHand: detectedHands[1] || detectedHands[0] || { x: avgHandX + 0.15, y: avgHandY, punching: false }
+      };
+
+      if (players[myId]) {
+        players[myId].pose = myPose;
+      }
+
+      // 2. Render Other Players as Stickmen during Match
+      if (gameState === "FIGHTING" || gameState === "GAMEOVER") {
+        // Draw local dodge/duck visual border feedback
+        if (crouchAmount > 0.45) {
+          canvasCtx.save();
+          canvasCtx.strokeStyle = "#ffd54f";
+          canvasCtx.lineWidth = 8;
+          canvasCtx.strokeRect(4, 4, W - 8, H - 8);
+          canvasCtx.font = "bold 18px sans-serif";
+          canvasCtx.fillStyle = "#ffd54f";
+          canvasCtx.textAlign = "center";
+          canvasCtx.fillText("🛡️ DUCKING / DODGING", W / 2, H - 22);
+          canvasCtx.restore();
+        }
+
+        const otherPlayers = Object.values(players).filter(p => p.id !== myId);
+        otherPlayers.forEach((p, idx) => {
+          const slotX = ((idx + 1) / (otherPlayers.length + 1)) * W;
+          drawStickmanFighter(canvasCtx, p, slotX, p.team !== players[myId]?.team);
+        });
+      }
+
+      // 3. Draw Floating Damage Numbers
+      floatingTexts.forEach(ft => {
+        canvasCtx.save();
+        canvasCtx.font = "900 28px sans-serif";
+        canvasCtx.fillStyle = ft.color;
+        canvasCtx.strokeStyle = "#000";
+        canvasCtx.lineWidth = 4;
+        canvasCtx.textAlign = "center";
+        canvasCtx.strokeText(ft.text, ft.x, ft.y);
+        canvasCtx.fillText(ft.text, ft.x, ft.y);
+        canvasCtx.restore();
+        ft.y -= 1.5;
+        ft.life--;
+      });
+      floatingTexts = floatingTexts.filter(ft => ft.life > 0);
+
+      canvasCtx.restore();
+    }
+
+    // Network Pose & State Sync Loop (~20 FPS)
+    setInterval(() => {
+      if (gameState !== "FIGHTING" || !myId) return;
+      if (isHost) {
+        broadcast({ type: 'STATE_SYNC', players });
+      } else {
+        const hostConn = connections[APP_PREFIX + roomCode]?.conn;
+        if (hostConn && hostConn.open) {
+          hostConn.send({ type: 'POSE_UPDATE', pose: myPose });
+        }
+      }
+    }, 50);
+
+    // Initialize MediaPipe Hands (Your exact configuration)
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+
+    hands.setOptions({
+      maxNumHands: 2,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.4,
+      minTrackingConfidence: 0.3
+    });
+    hands.onResults(onResults);
+
+    const camera = new Camera(videoElement, {
+      onFrame: async () => {
+        await hands.send({ image: videoElement });
+      },
+      width: 640,
+      height: 480,
+      facingMode: 'user'
+    });
+
+    camera.start();
+  </script>
+</body>
+</html>
